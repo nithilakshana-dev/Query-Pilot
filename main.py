@@ -3,6 +3,7 @@ from agent import get_agent
 from dataset import load_dataset
 from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.errors import GraphRecursionError
+from validator import extract_evidence, validate_result
 
 
 def main():
@@ -50,8 +51,36 @@ def main():
                 elif isinstance(message, ToolMessage):
                     print(f"Tool completed: {message.name}")
 
+            # Extract answer and evidence
+            answer = result["messages"][-1].text
+            evidence = extract_evidence(result["messages"])
+            validation = validate_result(answer, evidence)
+
+            # Display answer
             print("\nQueryPilot:")
-            print(result["messages"][-1].text)
+            print(answer)
+
+            # Display validation results
+            print("\n--- RESULT VALIDATION ---")
+            print("Status:", validation["status"])
+            print("Tools used:", validation["tools_used"])
+            print("Evidence count:", validation["evidence_count"])
+
+            if validation["status"] == "needs_review":
+                print("Warning: Numerical evidence mismatch.")
+                print(
+                    "Unmatched values:",
+                    validation["unmatched_numbers"]
+                )
+
+            elif validation["status"] == "numeric_match":
+                print("Numerical values matched tool evidence.")
+
+            elif validation["status"] == "no_evidence":
+                print("No successful tool evidence available.")
+
+            else:
+                print("No numerical claims to validate.")
 
         except GraphRecursionError:
             print("Analysis stopped: execution limit reached.")
