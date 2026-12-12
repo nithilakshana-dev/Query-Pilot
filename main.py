@@ -71,20 +71,20 @@ def main():
             print("Evidence count:", validation["evidence_count"])
 
             if validation["status"] == "needs_review":
-                print("Warning: Numerical evidence mismatch.")
+                print("Review required: a claim is ambiguous or lacks matching evidence.")
                 print(
                     "Unmatched values:",
                     validation["unmatched_numbers"]
                 )
 
             elif validation["status"] == "numeric_match":
-                print("Numerical values matched tool evidence.")
+                print("Numbers matched tool evidence. This does not verify the entire answer.")
 
             elif validation["status"] == "no_evidence":
                 print("No successful tool evidence available.")
 
             else:
-                print("No numerical claims to validate.")
+                print("No supported numerical claims detected.")
 
             # Display generated charts
             if charts:

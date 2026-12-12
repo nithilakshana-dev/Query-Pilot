@@ -101,6 +101,9 @@ def create_dataset_tools(df, charts=None):
             )
 
             return {
+                "group_column": group_column,
+                "value_column": value_column,
+                "operation": operation,
                 "total_groups": len(result),
                 "returned_groups": min(len(result), 50),
                 "records": records(result.head(50))
