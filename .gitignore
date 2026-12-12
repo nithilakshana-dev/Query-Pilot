@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Virtual environment
+.venv/
+
+# API credentials
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# Testing
+.pytest_cache/
+.coverage
+
+# IDE
+.vscode/
+
+# User-uploaded datasets
+uploads/
