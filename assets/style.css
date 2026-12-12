@@ -420,3 +420,73 @@
         transform: none;
     }
 }
+
+/* ==========================================
+   DATASET CONNECTION
+   ========================================== */
+
+.qp-dataset-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px;
+    margin: 8px 0;
+}
+
+.qp-dataset-status {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--success);
+    font-size: 9px;
+    font-weight: 600;
+    letter-spacing: 1px;
+}
+
+.qp-connected-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    flex-shrink: 0;
+    background: var(--success);
+    border-radius: 50%;
+    box-shadow: 0 0 8px #85B99540;
+}
+
+.qp-dataset-name {
+    color: var(--text);
+    font-size: 15px;
+    font-weight: 600;
+    margin-top: 12px;
+    overflow-wrap: anywhere;
+}
+
+.qp-dataset-meta {
+    color: var(--muted);
+    font-size: 11px;
+    margin-top: 6px;
+}
+
+.qp-ready-message {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 8px;
+    color: var(--success);
+    font-size: 13px;
+    margin-bottom: 20px;
+    overflow-wrap: anywhere;
+}
+
+/* File uploader */
+
+[data-testid="stFileUploaderDropzone"] {
+    background: var(--surface);
+    border: 1px dashed #685044;
+    border-radius: 12px;
+    padding: 14px;
+}
+
+[data-testid="stFileUploaderDropzone"]:hover {
+    border-color: var(--ember);
+}
