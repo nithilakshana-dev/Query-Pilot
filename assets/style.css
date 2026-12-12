@@ -1,0 +1,422 @@
+
+/* ==========================================
+   QUERYPILOT — MIDNIGHT EMBER
+   ========================================== */
+
+:root {
+    --canvas: #151312;
+    --surface: #211E1B;
+    --sidebar: #1C1917;
+    --ember: #FF9855;
+    --text: #FFF1E4;
+    --muted: #A89B91;
+    --border: #38302A;
+    --success: #85B995;
+}
+
+
+/* ==========================================
+   APPLICATION
+   ========================================== */
+
+.stApp {
+    background-color: var(--canvas);
+    color: var(--text);
+}
+
+.block-container {
+    max-width: 1440px;
+    padding-top: 5rem !important;
+    padding-bottom: 1.5rem;
+}
+
+[data-testid="stHeader"] {
+    background-color: var(--canvas);
+}
+
+
+/* ==========================================
+   SIDEBAR
+   ========================================== */
+
+[data-testid="stSidebar"] {
+    background-color: var(--sidebar);
+    border-right: 1px solid var(--border);
+}
+
+[data-testid="stSidebar"] hr {
+    margin: 16px 0;
+    border-color: var(--border);
+}
+
+[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {
+    gap: 0.65rem;
+}
+
+
+/* ==========================================
+   BRANDING
+   ========================================== */
+
+.qp-brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 12px;
+}
+
+.qp-logo {
+    width: 42px;
+    height: 42px;
+    flex-shrink: 0;
+    border-radius: 12px;
+    background: var(--ember);
+    color: var(--canvas);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 25px;
+    font-weight: 800;
+}
+
+.qp-brand-name {
+    color: var(--text);
+    font-size: 23px;
+    font-weight: 750;
+    letter-spacing: -1px;
+}
+
+.qp-brand-caption {
+    color: var(--muted);
+    font-size: 10px;
+    letter-spacing: 1.8px;
+    text-transform: uppercase;
+}
+
+.qp-version {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--muted);
+    font-size: 12px;
+    margin-top: 8px;
+}
+
+.qp-status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ember);
+}
+
+
+/* ==========================================
+   WORKSPACE HEADER
+   ========================================== */
+
+.qp-eyebrow {
+    font-size: 11px;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    color: var(--muted);
+    padding-bottom: 8px;
+}
+
+
+/* ==========================================
+   HERO SECTION
+   ========================================== */
+
+.qp-hero {
+    text-align: center;
+    padding: 25px 10px 20px;
+}
+
+.qp-hero-icon {
+    width: 58px;
+    height: 58px;
+    margin: 0 auto 20px;
+    border-radius: 18px;
+
+    display: flex;
+    align-items: center;
+    justify-content: center;
+
+    font-size: 34px;
+    color: var(--ember);
+
+    background: #35251B;
+    border: 1px solid #68452E;
+
+    box-shadow: 0 0 40px #FF985512;
+}
+
+.qp-hero h1 {
+    padding: 0;
+    margin: 0 0 12px;
+
+    font-size: clamp(30px, 4vw, 48px);
+    font-weight: 700;
+    letter-spacing: -2px;
+    line-height: 1.15;
+
+    color: var(--text);
+}
+
+.qp-hero h1 span {
+    color: var(--ember);
+}
+
+.qp-hero p {
+    margin: 12px 0 0;
+    padding: 0;
+
+    color: var(--muted);
+    font-size: 16px;
+    line-height: 1.7;
+}
+
+.qp-spacer {
+    height: 12px;
+}
+
+
+/* ==========================================
+   FEATURE CARDS
+   ========================================== */
+
+.qp-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+
+    padding: 20px;
+    min-height: 155px;
+    height: 100%;
+
+    transition:
+        border-color 0.2s ease,
+        transform 0.2s ease;
+}
+
+.qp-card:hover {
+    border-color: #805638;
+    transform: translateY(-3px);
+}
+
+.qp-card-number {
+    color: var(--ember);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 1px;
+}
+
+.qp-card h3 {
+    color: var(--text);
+    font-size: 19px;
+    font-weight: 650;
+
+    padding: 0;
+    margin: 16px 0 10px;
+}
+
+.qp-card p {
+    color: var(--muted);
+    font-size: 13px;
+    line-height: 1.7;
+
+    padding: 0;
+    margin: 0;
+}
+
+
+/* ==========================================
+   SECONDARY PAGE HEADERS
+   ========================================== */
+
+.qp-page-header {
+    padding: 25px 0;
+}
+
+.qp-section-label {
+    color: var(--ember);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 2px;
+}
+
+.qp-page-header h1 {
+    color: var(--text);
+    font-size: 36px;
+    font-weight: 700;
+    letter-spacing: -1.5px;
+
+    padding: 0;
+    margin: 12px 0;
+}
+
+.qp-page-header p {
+    color: var(--muted);
+    font-size: 15px;
+    margin: 0;
+}
+
+
+/* ==========================================
+   EMPTY STATES
+   ========================================== */
+
+.qp-empty-state {
+    text-align: center;
+
+    background: var(--surface);
+    border: 1px dashed #514238;
+    border-radius: 16px;
+
+    padding: 65px 25px;
+    margin-top: 15px;
+}
+
+.qp-empty-icon {
+    color: var(--ember);
+    font-size: 36px;
+    margin-bottom: 12px;
+}
+
+.qp-empty-state h3 {
+    color: var(--text);
+    font-size: 20px;
+    margin: 10px 0;
+}
+
+.qp-empty-state p {
+    color: var(--muted);
+    font-size: 14px;
+    margin: 0;
+}
+
+
+/* ==========================================
+   BUTTONS
+   ========================================== */
+
+.stButton > button {
+    border-radius: 9px;
+    border: 1px solid var(--border);
+
+    min-height: 42px;
+    font-weight: 500;
+
+    transition: border-color 0.2s ease;
+}
+
+.stButton > button:hover {
+    border-color: var(--ember);
+}
+
+.stButton > button[kind="primary"] {
+    background: var(--ember);
+    color: var(--canvas);
+    border-color: var(--ember);
+}
+
+
+/* ==========================================
+   INPUT FIELDS
+   ========================================== */
+
+[data-testid="stTextInput"] input {
+    min-height: 48px;
+    font-size: 14px;
+}
+
+[data-testid="stTextInput"] input::placeholder {
+    color: var(--muted);
+}
+
+
+/* ==========================================
+   METRIC CARDS
+   ========================================== */
+
+[data-testid="stMetric"] {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 18px;
+}
+
+[data-testid="stMetricValue"] {
+    color: var(--text);
+    font-weight: 650;
+}
+
+
+/* ==========================================
+   FOOTER
+   ========================================== */
+
+.qp-footer {
+    text-align: center;
+    color: var(--muted);
+
+    font-size: 10px;
+    letter-spacing: 1.2px;
+
+    padding-top: 25px;
+    padding-bottom: 10px;
+}
+
+
+/* ==========================================
+   RESPONSIVE DESIGN
+   ========================================== */
+
+@media (max-width: 768px) {
+
+    .block-container {
+        padding-top: 4.5rem !important;
+    }
+
+    .qp-hero {
+        padding-top: 20px;
+    }
+
+    .qp-hero h1 {
+        font-size: 32px;
+        letter-spacing: -1px;
+    }
+
+    .qp-hero p {
+        font-size: 14px;
+    }
+
+    .qp-card {
+        min-height: 130px;
+    }
+
+    .qp-page-header h1 {
+        font-size: 28px;
+    }
+
+    .qp-empty-state {
+        padding: 40px 15px;
+    }
+}
+
+
+/* ==========================================
+   ACCESSIBILITY
+   ========================================== */
+
+@media (prefers-reduced-motion: reduce) {
+
+    .qp-card,
+    .stButton > button {
+        transition: none;
+    }
+
+    .qp-card:hover {
+        transform: none;
+    }
+}
