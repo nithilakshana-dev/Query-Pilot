@@ -1,0 +1,148 @@
+
+from langchain_core.tools import tool
+from typing import Literal
+import json
+
+import dataset
+import data_quality
+import analytics
+
+
+def create_dataset_tools(df):
+
+    def records(frame):
+        return json.loads(
+            frame.to_json(orient="records")
+        )
+
+    @tool
+    def inspect_dataset() -> dict:
+        """Inspect dataset dimensions, columns, data types,
+        missing values and duplicate records."""
+        return dataset.inspect_dataset(df)
+
+    @tool
+    def check_data_quality() -> dict:
+        """Check the dataset for missing values, duplicates
+        and constant columns."""
+        return data_quality.check_data_quality(df)
+
+    @tool
+    def numerical_summary() -> dict:
+        """Calculate descriptive statistics for numerical
+        columns in the dataset."""
+        return data_quality.numerical_summary(df)
+
+    @tool
+    def detect_outliers() -> dict:
+        """Detect potential numerical outliers using
+        the interquartile range method."""
+        return data_quality.detect_outliers(df)
+
+    @tool
+    def aggregate_data(
+        column: str,
+        operation: Literal[
+            "sum", "mean", "median", "min",
+            "max", "count", "std", "nunique"
+        ]
+    ) -> dict:
+        """Calculate an aggregate statistic for a dataset column."""
+        try:
+            return analytics.aggregate_data(
+                df, column, operation
+            )
+        except (ValueError, TypeError) as e:
+            return {"error": str(e)}
+
+    @tool
+    def filter_data(
+        column: str,
+        operator: Literal["==", "!=", ">", "<", ">=", "<="],
+        value: str,
+        limit: int = 20
+    ) -> dict:
+        """Filter dataset records using a column, comparison
+        operator and value. Return matching rows and count."""
+        try:
+            result = analytics.filter_data(
+                df, column, operator, value
+            )
+            limit = max(1, min(limit, 50))
+
+            return {
+                "matched_rows": len(result),
+                "returned_rows": min(len(result), limit),
+                "records": records(result.head(limit))
+            }
+
+        except (ValueError, TypeError) as e:
+            return {"error": str(e)}
+
+    @tool
+    def group_and_compare(
+        group_column: str,
+        value_column: str,
+        operation: Literal[
+            "sum", "mean", "median", "min",
+            "max", "count", "std", "nunique"
+        ]
+    ) -> dict:
+        """Group records by a column and compare aggregated
+        values across the groups."""
+        try:
+            result = analytics.group_and_compare(
+                df, group_column, value_column, operation
+            )
+
+            return {
+                "total_groups": len(result),
+                "returned_groups": min(len(result), 50),
+                "records": records(result.head(50))
+            }
+
+        except (ValueError, TypeError) as e:
+            return {"error": str(e)}
+
+    @tool
+    def sort_data(
+        column: str,
+        ascending: bool = False,
+        limit: int = 5
+    ) -> dict:
+        """Rank dataset records by a column and return
+        the highest or lowest records."""
+        try:
+            result = analytics.sort_data(
+                df, column, ascending,
+                max(1, min(limit, 50))
+            )
+
+            return {"records": records(result)}
+
+        except (ValueError, TypeError) as e:
+            return {"error": str(e)}
+
+    @tool
+    def unique_values(column: str) -> dict:
+        """Find distinct non-null values in a dataset column."""
+        try:
+            result = analytics.unique_values(df, column)
+            result["values"] = result["values"][:50]
+            result["returned_values"] = len(result["values"])
+            return result
+
+        except (ValueError, TypeError) as e:
+            return {"error": str(e)}
+
+    return [
+        inspect_dataset,
+        check_data_quality,
+        numerical_summary,
+        detect_outliers,
+        aggregate_data,
+        filter_data,
+        group_and_compare,
+        sort_data,
+        unique_values
+    ]
