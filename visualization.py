@@ -42,6 +42,8 @@ def generate_chart(
         chart_df = group_and_compare(
             df, x, y, aggregation
         )
+        # Same-column aggregations have a distinct result label, e.g. Product_count.
+        y = chart_df.columns[1]
     else:
         chart_df = df.copy()
 

@@ -1,5 +1,11 @@
 
+import math
+
 import pandas as pd
+
+
+def _finite_or_none(value):
+    return float(value) if pd.notna(value) and math.isfinite(value) else None
 
 
 def check_data_quality(df):
@@ -34,7 +40,11 @@ def numerical_summary(df):
     if numeric.empty:
         return {"message": "No numerical columns found."}
 
-    return numeric.describe().round(2).to_dict()
+    summary = numeric.describe().round(2).to_dict()
+    return {
+        column: {stat: _finite_or_none(value) for stat, value in stats.items()}
+        for column, stats in summary.items()
+    }
 
 
 def detect_outliers(df):
@@ -54,8 +64,8 @@ def detect_outliers(df):
         ]
 
         results[col] = {
-            "lower_bound": float(lower),
-            "upper_bound": float(upper),
+            "lower_bound": _finite_or_none(lower),
+            "upper_bound": _finite_or_none(upper),
             "outlier_count": len(outliers)
         }
 

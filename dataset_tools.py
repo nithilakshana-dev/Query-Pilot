@@ -3,6 +3,7 @@ from visualization import generate_chart as build_chart
 from langchain_core.tools import tool
 from typing import Literal
 import json
+import math
 
 import dataset
 import data_quality
@@ -133,6 +134,8 @@ def create_dataset_tools(df, charts=None):
         try:
             result = analytics.unique_values(df, column)
             result["values"] = result["values"][:50]
+            if any(isinstance(v, float) and not math.isfinite(v) for v in result["values"]):
+                return {"error": "Unique values include non-finite numbers."}
             result["returned_values"] = len(result["values"])
             return result
 
