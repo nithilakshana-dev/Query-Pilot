@@ -8,7 +8,9 @@ from validator import extract_evidence, validate_result
 
 def main():
     df = load_dataset("data/sales.csv")
-    agent = get_agent(df)
+
+    charts = []
+    agent = get_agent(df, charts)
 
     print("=" * 50)
     print("QUERY PILOT - AI DATA ANALYSIS AGENT")
@@ -27,6 +29,8 @@ def main():
             continue
 
         try:
+            charts.clear()
+
             result = agent.invoke(
                 {
                     "messages": [
@@ -81,6 +85,14 @@ def main():
 
             else:
                 print("No numerical claims to validate.")
+
+            # Display generated charts
+            if charts:
+                print("\n--- VISUALIZATION ---")
+                print(f"Generated {len(charts)} chart(s).")
+
+                for fig in charts:
+                    fig.show()
 
         except GraphRecursionError:
             print("Analysis stopped: execution limit reached.")

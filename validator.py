@@ -26,7 +26,9 @@ def collect_numbers(data):
             numbers.append(float(data))
 
     elif isinstance(data, dict):
-        for value in data.values():
+        for key, value in data.items():
+            if key in {"25%", "50%", "75%"}:
+                numbers.append(float(key.rstrip("%")))
             numbers.extend(collect_numbers(value))
 
     elif isinstance(data, list):

@@ -1,4 +1,5 @@
 
+from visualization import generate_chart as build_chart
 from langchain_core.tools import tool
 from typing import Literal
 import json
@@ -8,7 +9,10 @@ import data_quality
 import analytics
 
 
-def create_dataset_tools(df):
+def create_dataset_tools(df, charts=None):
+
+    if charts is None:
+        charts = []
 
     def records(frame):
         return json.loads(
@@ -135,6 +139,58 @@ def create_dataset_tools(df):
         except (ValueError, TypeError) as e:
             return {"error": str(e)}
 
+    # NEW: Autonomous chart generation tool
+
+    @tool
+    def generate_chart(
+        chart_type: Literal[
+            "bar", "pie", "line",
+            "scatter", "histogram", "box"
+        ],
+        x: str,
+        y: str | None = None,
+        aggregation: Literal[
+            "sum", "mean", "median",
+            "min", "max", "count"
+        ] | None = None,
+        title: str | None = None
+    ) -> dict:
+        """Generate an interactive Plotly chart from the dataset.
+        Always use this tool when the user requests a chart,
+        graph, plot or visualization.
+
+        Use bar charts for categorical comparisons,
+        pie charts for proportional contributions,
+        line charts for ordered trends,
+        scatter plots for relationships,
+        histograms for numerical distributions,
+        and box plots for spread and outliers.
+        """
+
+        try:
+            fig = build_chart(
+                df,
+                chart_type,
+                x,
+                y,
+                aggregation,
+                title
+            )
+
+            charts.append(fig)
+
+            return {
+                "status": "success",
+                "chart_type": chart_type,
+                "x": x,
+                "y": y,
+                "aggregation": aggregation,
+                "title": fig.layout.title.text
+            }
+
+        except (ValueError, TypeError) as e:
+            return {"error": str(e)}
+
     return [
         inspect_dataset,
         check_data_quality,
@@ -144,5 +200,6 @@ def create_dataset_tools(df):
         filter_data,
         group_and_compare,
         sort_data,
-        unique_values
+        unique_values,
+        generate_chart
     ]
