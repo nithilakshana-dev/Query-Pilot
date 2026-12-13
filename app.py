@@ -6,7 +6,8 @@ import io
 from pathlib import Path
 from html import escape
 
-from dataset import CSVValidationError, load_dataset, inspect_dataset
+from dataset import CSVValidationError, load_dataset
+from dashboard import dataset_profile, render_explorer, render_health
 
 from session_manager import (
     initialize_session,
@@ -66,7 +67,8 @@ with st.sidebar:
             "Dataset Explorer",
             "Data Health"
         ],
-        label_visibility="collapsed"
+        label_visibility="collapsed",
+        key="navigation"
     )
 
     st.divider()
@@ -128,6 +130,7 @@ with st.sidebar:
 
     if st.button(
         "Use sample dataset",
+        key="load_sample",
         width="stretch"
     ):
 
@@ -185,6 +188,7 @@ with st.sidebar:
 
         if st.button(
             "Clear dataset",
+            key="clear_dataset",
             width="stretch"
         ):
 
@@ -248,7 +252,7 @@ if page == "AI Workspace":
 
             df = st.session_state.df
 
-            info = inspect_dataset(df)
+            info = dataset_profile(df)
 
             safe_name = escape(
                 st.session_state.dataset_name
@@ -265,17 +269,17 @@ if page == "AI Workspace":
 
             c1.metric(
                 "Records",
-                f"{info['rows']:,}"
+                f"{info['total_rows']:,}"
             )
 
             c2.metric(
                 "Columns",
-                info["columns"]
+                info["total_columns"]
             )
 
             c3.metric(
                 "Missing",
-                int(df.isna().sum().sum())
+                info["total_missing_values"]
             )
 
             c4.metric(
@@ -290,6 +294,7 @@ if page == "AI Workspace":
 
         st.text_input(
             "Ask QueryPilot",
+            key="workspace_question",
             placeholder="What would you like to discover?",
             label_visibility="collapsed",
             disabled=True
@@ -376,20 +381,7 @@ elif page == "Dataset Explorer":
 
     if has_dataset():
 
-        df = st.session_state.df
-
-        st.subheader("Dataset Preview")
-
-        st.dataframe(
-            df.head(100),
-            width="stretch",
-            hide_index=True
-        )
-
-        st.caption(
-            f"Showing {min(len(df), 100):,} "
-            f"of {len(df):,} records."
-        )
+        render_explorer(st.session_state.df, st.session_state.dataset_name)
 
     else:
 
@@ -426,24 +418,7 @@ elif page == "Data Health":
 
     if has_dataset():
 
-        df = st.session_state.df
-
-        c1, c2 = st.columns(2)
-
-        c1.metric(
-            "Missing Values",
-            int(df.isna().sum().sum())
-        )
-
-        c2.metric(
-            "Duplicate Rows",
-            int(df.duplicated().sum())
-        )
-
-        st.caption(
-            "Detailed quality analysis will be added "
-            "in the next phase."
-        )
+        render_health(st.session_state.df)
 
     else:
 

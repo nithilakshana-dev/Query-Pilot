@@ -8,10 +8,12 @@ def _finite_or_none(value):
     return float(value) if pd.notna(value) and math.isfinite(value) else None
 
 
-def check_data_quality(df):
+def check_data_quality(df, *, include_unique=False):
     missing = df.isnull().sum()
+    unique = df.nunique().to_dict()
 
     return {
+        **({"unique_counts": unique} if include_unique else {}),
         "total_rows": len(df),
         "total_columns": len(df.columns),
         "total_missing_values": int(missing.sum()),
@@ -23,7 +25,7 @@ def check_data_quality(df):
         "duplicate_rows": int(df.duplicated().sum()),
         "constant_columns": [
             col for col in df.columns
-            if df[col].nunique() == 1
+            if unique[col] == 1
         ],
         "numeric_columns": df.select_dtypes(
             include="number"

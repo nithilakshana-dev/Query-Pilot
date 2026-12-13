@@ -90,3 +90,78 @@ def test_failed_replacement(app, bad, reason):
     assert state.dataset_id == previous_id and state.dataset_name == "orders.csv"
     assert state.messages == ["keep"]
     assert any("still active" in item.value for item in app.caption)
+
+
+def navigate(app, page):
+    app.radio[0].set_value(page).run()
+    assert not app.exception
+
+
+def test_preview_controls_and_lifecycle(app):
+    navigate(app, "Dataset Explorer")
+    upload(app, b"name,n\nA.,1\nAb,9\na.,3\nx,4")
+    original = app.session_state.df.copy()
+    app.text_input[0].input("a.").run()
+    app.selectbox[0].select("n").run()
+    app.toggle[0].set_value(True).run()
+    app.number_input[0].set_value(1).run()
+    assert app.dataframe[0].value.values.tolist() == [["a.", 3]]
+    assert any("Showing 1 of 4" in c.value for c in app.caption)
+    assert app.dataframe[2].value.iloc[0]["Count"] == 4
+    navigate(app, "Data Health")
+    navigate(app, "Dataset Explorer")
+    assert app.text_input[0].value == "a."
+    app.multiselect[0].set_value(["name"]).run()
+    assert app.selectbox[0].value is None
+    assert app.dataframe[0].value.columns.tolist() == ["name"]
+    app.text_input[0].input("absent").run()
+    assert "No matching" in app.info[0].value
+    upload(app, b"bad\n")
+    assert app.text_input[0].value == "absent"
+    assert app.session_state.df.equals(original)
+    app.multiselect[0].set_value([]).run()
+    assert "Select columns" in app.info[0].value
+    upload(app, b"other\n42")
+    assert app.text_input[0].value == ""
+    assert app.dataframe[0].value.values.tolist() == [[42]]
+    assert app.dataframe[2].value.iloc[0]["Mean"] == 42
+    click(app, "Clear dataset")
+    assert app.session_state.dashboard_cache == {} and not app.dataframe
+    assert app.radio[0].value == "Dataset Explorer"
+
+
+def test_schema_statistics_and_health(app):
+    upload(app, b"n,kind,empty,one\n1,a,,2\n1,a,,\n1,a,,\n1,a,,\n99,,,")
+    navigate(app, "Dataset Explorer")
+    schema = app.dataframe[1].value.set_index("Column")
+    assert schema.loc["kind", ["Missing", "Missing %", "Non-null", "Unique"]].tolist() == [1, 20, 4, 1]
+    stats = app.dataframe[2].value.set_index("Column")
+    assert stats.loc["empty", "Count"] == 0
+    assert stats.loc["empty"].drop("Count").isna().all()
+    assert stats["Std dev"].isna()["one"]
+    assert stats.loc["n", ["Minimum", "Q1", "Median", "Q3", "Maximum"]].tolist() == [1, 1, 1, 1, 99]
+    navigate(app, "Data Health")
+    assert [m.value for m in app.metric] == ["10", "2"]
+    assert app.dataframe[0].value["Complete"].tolist() == [100, 80, 0, 20]
+    assert "kind" in app.text[0].value and "one" in app.text[0].value
+    assert app.dataframe[1].value["Outliers"].tolist() == [1, 0, 0]
+    app.selectbox[0].select("empty").run()
+    assert app.info and not app.get("plotly_chart")
+    app.selectbox[0].select("n").run()
+    assert not app.exception and len(app.get("plotly_chart")) == 1
+    upload(app, b"kind\nred\nblue")
+    assert not app.selectbox and not app.get("plotly_chart")
+    assert "No numerical" in app.info[0].value
+    navigate(app, "Dataset Explorer")
+    assert "No numerical" in app.info[0].value
+
+
+def test_independent_sessions(app):
+    other = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py")).run()
+    for session, value in [(app, b"1"), (other, b"9")]:
+        upload(session, b"n\n" + value)
+        navigate(session, "Dataset Explorer")
+    click(other, "Clear dataset")
+    app.run()
+    assert app.dataframe[2].value.iloc[0]["Mean"] == 1
+    assert other.session_state.dashboard_cache == {}
