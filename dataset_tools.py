@@ -10,7 +10,7 @@ import data_quality
 import analytics
 
 
-def create_dataset_tools(df, charts=None):
+def create_dataset_tools(df, charts=None, *, bar_request=None):
 
     if charts is None:
         charts = []
@@ -100,7 +100,7 @@ def create_dataset_tools(df, charts=None):
                 df, group_column, value_column, operation
             )
 
-            return {
+            output = {
                 "group_column": group_column,
                 "value_column": value_column,
                 "operation": operation,
@@ -108,6 +108,11 @@ def create_dataset_tools(df, charts=None):
                 "returned_groups": min(len(result), 50),
                 "records": records(result.head(50))
             }
+            if operation == "sum" and len(result) <= 50 and group_column != value_column:
+                total = math.fsum(result[value_column])
+                if total and math.isfinite(total):
+                    output["shares_percent"] = (result[value_column] / total * 100).tolist()
+            return output
 
         except (ValueError, TypeError) as e:
             return {"error": str(e)}
@@ -174,6 +179,9 @@ def create_dataset_tools(df, charts=None):
         """
 
         try:
+            if bar_request and chart_type == "bar":
+                aggregation, y, x = bar_request
+                title = f"{aggregation.title()} of {y} by {x}"
             fig = build_chart(
                 df,
                 chart_type,

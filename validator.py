@@ -50,9 +50,12 @@ def _public(number):
     return number
 
 
+_ORDERED = re.compile(r"^[ \t]*\d{1,9}[.)][ \t]+(?=\S)", re.M)
+
+
 def extract_numbers(text):
     """Return unscaled magnitudes. Validation also keeps token spelling and unit."""
-    return [_public(n) for token in _tokens(text)
+    return [_public(n) for token in _tokens(_ORDERED.sub("", text))
             if (n := _number(token["number"])) is not None]
 
 
@@ -67,31 +70,45 @@ def collect_numbers(data):
     return []
 
 
-def _tool_payload(content):
+def _failed(data):
+    return ("error" in data or data.get("status") in ("error", "failed")
+            or data.get("success") is False)
+
+
+def _tool_payload(content, tool):
     """Decode a single result, never mine numbers from prose or mixed blocks."""
-    if isinstance(content, list):
-        if len(content) != 1:
-            return None
+    if isinstance(content, list) and len(content) == 1:
         content = content[0]
         if isinstance(content, dict):
+            if _failed(content):
+                return None
             if content.get("type") == "text":
                 content = content.get("text")
             elif content.get("type") == "json":
                 content = content.get("json")
-            else:
-                return None
+            elif tool == "group_and_compare" and "records" not in content:
+                content = [content]
     if isinstance(content, str):
         try:
             content = json.loads(content, parse_float=Decimal)
         except (ValueError, InvalidOperation):
             return None
-    return content if isinstance(content, dict) else None
+    if isinstance(content, list) and tool == "group_and_compare":
+        content = {"records": content}
+    if not isinstance(content, dict) or _failed(content):
+        return None
+    if tool == "group_and_compare":
+        rows = content.get("records")
+        if not isinstance(rows, list) or any(not isinstance(r, dict) or _failed(r) for r in rows):
+            return None
+    return content
 
 
 def extract_evidence(messages):
     """Retain successful JSON payloads and link calls to their original arguments."""
     calls = {}
     evidence = []
+    seen = {}
     for message in messages:
         if isinstance(message, AIMessage):
             for call in message.tool_calls:
@@ -99,23 +116,23 @@ def extract_evidence(messages):
                     calls[call["id"]] = call
         if not isinstance(message, ToolMessage) or message.status != "success":
             continue
-        data = _tool_payload(message.content)
-        if not data or "error" in data:
-            continue
-        if data.get("status") in ("error", "failed") or data.get("success") is False:
-            continue
         call = calls.get(message.tool_call_id, {})
         if message.name and call and message.name != call["name"]:
             continue
         name = message.name or call.get("name")
-        if not name:
+        data = _tool_payload(message.content, name)
+        if not name or not data:
             continue
-        evidence.append({
+        item = {
             "tool": name,
             "tool_call_id": message.tool_call_id,
             "args": call.get("args", {}),
             "data": data,
-        })
+        }
+        # Ignore exact replays, but retain conflicting results for ambiguity checks.
+        if seen.get(message.tool_call_id) != item:
+            evidence.append(item)
+            seen[message.tool_call_id] = item
     return evidence
 
 
@@ -130,6 +147,7 @@ class Fact:
     group: str = ""
     unit: str = ""
     metadata: bool = False
+    group_column: str = ""
 
 
 _OPS = {
@@ -137,13 +155,15 @@ _OPS = {
     "min": r"min(?:imum)?|lowest", "max": r"max(?:imum)?|highest",
     "std": r"std|standard deviation", "count": r"count",
     "nunique": r"unique|distinct|nunique|unique count|distinct count",
-    "25%": "q25", "50%": "q50", "75%": "q75",
+    "25%": r"q25|q1|first quartile|1st quartile|lower quartile",
+    "50%": r"q50|q2|second quartile|2nd quartile",
+    "75%": r"q75|q3|third quartile|3rd quartile|upper quartile",
     "lower_bound": "lower bound", "upper_bound": "upper bound",
     "outlier_count": r"outliers?|outlier count", "missing": r"missing(?: values?)?",
 }
 _META = {
     "rows": r"rows?|records?", "total_rows": r"rows?|records?",
-    "columns": r"columns?", "total_columns": r"columns?",
+    "columns": r"columns?|features?", "total_columns": r"columns?|features?",
     "duplicate_rows": r"duplicates?|duplicate (?:rows?|records?)",
     "total_missing_values": r"missing values?", "missing_rows": r"missing rows?",
     "valid_rows": r"valid rows?|orders?", "matched_rows": r"matched rows?|matches",
@@ -164,7 +184,8 @@ def _facts(item):
     tool, data = item["tool"], item["data"]
     args = item.get("args") or {}
 
-    def fact(field, value, column="", operation="", group="", unit="", metadata=False):
+    def fact(field, value, column="", operation="", group="", unit="", metadata=False,
+             group_column=""):
         if type(value) not in (int, float, Decimal):
             return
         n = _number(value)
@@ -175,7 +196,7 @@ def _facts(item):
                 return
             unit = "count"
         yield Fact(tool, item.get("tool_call_id"), field, n, column, operation,
-                   str(group), unit.lower(), metadata)
+                   str(group), unit.lower(), metadata, group_column)
 
     if tool == "generate_chart":
         return
@@ -198,18 +219,24 @@ def _facts(item):
                 and all(args.get(k, data[k]) == data[k] for k in ("column", "operation") if k in data)):
             yield from fact("result", data.get("result"), col, operation, unit=unit)
     elif tool in ("inspect_dataset", "check_data_quality"):
+        counts = data.get("unique_counts")
+        if isinstance(counts, dict):
+            for column, value in counts.items():
+                yield from fact("unique_counts", value, column, "nunique")
         missing = data.get("missing_values", data.get("missing_by_column"))
         if isinstance(missing, dict):
             for column, value in missing.items():
                 yield from fact("missing_values", value, column, "missing")
     elif tool in ("numerical_summary", "detect_outliers"):
         for column, stats in data.items():
-            if isinstance(stats, dict):
+            if isinstance(stats, dict) and not _failed(stats):
                 for key in stats.keys() & _OPS.keys():
                     yield from fact(key, stats[key], column, key)
                 if tool == "numerical_summary" and "50%" in stats:
                     yield from fact("50%", stats["50%"], column, "median")
     elif tool == "unique_values":
+        if not col or args.get("column", col) != col:
+            return
         yield from fact("unique_count", data.get("unique_count"), col, "nunique")
         values = data.get("values")
         if isinstance(values, list) and data.get("unique_count", len(values)) == len(values):
@@ -236,7 +263,13 @@ def _facts(item):
                 if operation not in _OPS or row.get(group) in (None, ""):
                     continue
                 key = measure if group != measure else f"{measure}_{operation}"
-                yield from fact(key, row.get(key), measure, operation, row[group], unit)
+                yield from fact(key, row.get(key), measure, operation, row[group], unit,
+                                group_column=group)
+                shares = data.get("shares_percent")
+                if (operation == "sum" and isinstance(shares, list)
+                        and len(shares) == len(rows) and key in row):
+                    yield from fact("shares_percent", shares[index - 1], measure, "share",
+                                    row[group], "percent", group_column=group)
             else:
                 # A returned row is evidence for its own cells, never a global aggregate.
                 for column, value in row.items():
@@ -247,7 +280,11 @@ def _mentions(text, label):
     return re.search(r"(?<!\w)" + re.escape(label.casefold()) + r"(?!\w)", text)
 
 
-def _fits(context, fact):
+def _plural(name):
+    return name[:-1] + "ies" if name.endswith("y") else name + "s"
+
+
+def _fits(context, fact, requested=None):
     """Accept a small vocabulary of explicit claims. Unknown qualifiers need review."""
     if fact.metadata:
         label = _META[fact.field]
@@ -255,18 +292,27 @@ def _fits(context, fact):
             context = re.sub(r"^(?:this |your )?(?:dataset|data set|file) "
                              r"(?:contains|has|consists of|includes|comprises|with) ", "", context)
             context = context.removesuffix(" of data")
+            context = context.removeprefix("dataset dimensions ")
+            context = context.removeprefix("number of ")
         return bool(re.fullmatch(rf"(?:total )?(?:{label})", context))
     if not context:
         return fact.field == "result" and not fact.group
 
     if fact.group:
+        if fact.group_column:
+            context = context.removesuffix(" by " + fact.group_column.casefold())
         group = ("row " if fact.operation == "cell" else "") + fact.group.casefold()
         found = _mentions(context, group)
         if not found:
             return False
         context = context[:found.start()] + " " + context[found.end():]
+        if requested and fact.group_column and not context.strip():
+            return True
 
     column = _mentions(context, fact.column) if fact.column else None
+    if not column and fact.column and fact.operation in ("nunique", "count"):
+        name = fact.column.casefold()
+        column = _mentions(context, _plural(name))
     if column:
         context = context[:column.start()] + " " + context[column.end():]
     elif not fact.group and fact.column and context not in ("ratio", "proportion"):
@@ -274,8 +320,12 @@ def _fits(context, fact):
 
     context = re.sub(r"\b(?:of|for|in|on|the|by|has|with|was|is|are)\b", " ", context)
     context = " ".join(context.split())
+    if fact.operation == "nunique" and column:
+        return bool(re.fullmatch(r"(?:number )?(?:unique|distinct|nunique)(?: values?| count)?", context))
     if fact.operation == "member":
         return column and context in ("includes", "contains")
+    if fact.operation == "share":
+        return context in ("share", "contribution")
     if fact.operation == "cell":
         return column and not context
     if fact.operation.endswith("%") and not context:
@@ -332,25 +382,171 @@ def _matches(token, fact, context):
 _SPLIT = re.compile(r"(?:[,;]\s+|[;\n]|(?<!\d),|\.\s+|\b(?:and|across|while|but)\b)", re.I)
 
 
+_STAT = re.compile(
+    r"^(?:min(?:imum)?|max(?:imum)?|mean|average|avg|median|std|standard deviation|"
+    r"count|range|q[123]|(?:first|second|third|lower|upper|1st|2nd|3rd) quartile|"
+    r"missing(?: values?)?|(?:25|50|75)th percentile|nunique|(?:unique|distinct)(?: values?)?)\b"
+    r"|^(?:25|50|75)%(?=\s*[:=])", re.I
+)
+
+
+def _plain_line(line):
+    line = _ORDERED.sub("", line).strip()
+    line = re.sub(r"^(?:[-*•+]|#{1,6})\s+", "", line)
+    line = line.replace("**", "").replace("`", "")
+    line = re.sub(r"(?<!\w)(\*|__?)(\S.*?)\1(?!\w)", r"\2", line)
+    line = re.sub(r"[$€£₹¥]\s*(?=[+-]?(?:\d|\.\d))", "", line)
+    return line.replace("→", ":").replace("->", ":").strip()
+
+
+def _range_claims(line):
+    """Expand only an explicit two-endpoint range, keeping endpoint order."""
+    match = re.fullmatch(
+        r"(.*?)\branges?\b\s*(?:of\s+|from\s+|[:=]\s*)?"
+        r"(.+?)\s*(?:\bto\b|[–—-])\s*(.+?)\.?", line, re.I
+    )
+    if match:
+        column, low, high = match.groups()
+        endpoints = [_TOKEN.fullmatch(v) for v in (low, high)]
+        if all(token and token["number"] for token in endpoints):
+            return [f"{column} minimum {low}", f"{column} maximum {high}"]
+    return [line]
+
+
+def _type_matches(actual, label):
+    """Handle human-readable names only for compatible inspected dtypes."""
+    if not actual:
+        return False
+    if label == actual:
+        return True
+    if re.fullmatch(r"u?int(?:8|16|32|64)", actual):
+        return label in ("int", "integer", "numeric", "numerical")
+    if re.fullmatch(r"float(?:16|32|64)", actual):
+        return label in ("float", "numeric", "numerical")
+    return actual in ("str", "string") and label in ("str", "string", "text")
+
+
+def _description_lines(answer, columns):
+    """Keep consecutive key/value fields with their explicit column heading."""
+    pending = None
+    for raw in answer.splitlines():
+        line = _plain_line(raw)
+        if pending is not None:
+            key = re.match(r"^([\w ]+?|(?:25|50|75)%)\s*[:=]", line)
+            if key and not pending.endswith((".", "!", "?")) and key[1].casefold() not in columns and (
+                key[1].casefold() in ("dtype", "values", "statistics")
+                or _STAT.match(key[1].replace("_", " ") + ":")
+            ):
+                pending += (" " if pending.endswith((":", ",", ";")) else ", ") + line
+                continue
+            yield pending
+            pending = None
+        label, sep, body = line.partition(":")
+        body = body.strip()
+        if sep and label.strip().casefold() in columns and (
+            not body or _STAT.match(body.replace("_", " "))
+            or re.match(r"(?:dtype|statistics)\s*[:=]|[a-z]\w*\s*(?:[,;]|$)", body, re.I)
+        ):
+            pending = line
+        else:
+            yield line
+    if pending is not None:
+        yield pending
+
+
+_COUNT_EXAMPLES = re.compile(
+    r"(?P<label>\b(?:unique|distinct) values?|"
+    r"\b(?:(?:unique|distinct) count|nunique)\s*[:=]\s*\d+(?:,\d{3})*(?:\.\d+)?)"
+    r"(?:,\s*values\s*[:=])?\s*\((?P<names>[^()]*)\)", re.I
+)
+
+
+def _normalize_fields(line, examples):
+    """Keep the count, stripping only examples supported by this column's tool result."""
+    line = re.sub(r"\b(unique|distinct)_count\b(?=\s*[:=])", r"\1 count", line, flags=re.I)
+    line = re.sub(r",(?=(?:[a-z_][\w ]*|(?:25|50|75)%)\s*[:=])", ", ", line, flags=re.I)
+    column = line.partition(":")[0].strip().casefold()
+    known = examples.get(column, ())
+
+    def checked_label(match):
+        names = match["names"].casefold()
+        members = re.split(r",\s*(?:and )?|\s+and\s+", names)
+        if not any(_tokens(names)) and all(v.strip() in known for v in members):
+            return match["label"]
+        # Keep unsupported examples attached to the count for review.
+        return f"{match['label']} ({names})"
+
+    return _COUNT_EXAMPLES.sub(checked_label, line)
+
+
 def _claim_lines(answer, evidence):
     """Restore labels shared by Markdown cells and by statistics in one list."""
     groups = set()
     columns = set()
+    examples = {}
+    types = {}
     for item in evidence:
         data = item["data"]
         if not isinstance(data, dict):
             continue
-        if item["tool"] == "group_and_compare":
+        if item["tool"] == "inspect_dataset" and isinstance(data.get("data_types"), dict):
+            types.update({k.casefold(): v.casefold() for k, v in data["data_types"].items()
+                          if isinstance(k, str) and isinstance(v, str)})
+            columns.update(types)
+        elif item["tool"] == "group_and_compare":
             group = data.get("group_column", item.get("args", {}).get("group_column"))
             if isinstance(group, str):
                 groups.add(group.casefold())
         elif item["tool"] == "numerical_summary":
             columns.update(k.casefold() for k in data if isinstance(k, str))
+        elif item["tool"] in ("unique_values", "aggregate_data"):
+            column = data.get("column", item.get("args", {}).get("column"))
+            if isinstance(column, str):
+                columns.add(column.casefold())
+                if item["tool"] == "unique_values" and isinstance(data.get("values"), list):
+                    examples[column.casefold()] = {str(v).casefold() for v in data["values"]}
 
     headers = None
-    for line in answer.splitlines():
-        line = re.sub(r"^\s*[-*•+]\s+(?=[^\d\s])", "", line).strip()
-        line = line.replace("**", "").replace("`", "")
+    section = None
+    group_heading = None
+    for line in _description_lines(answer, columns):
+        if not line:
+            headers = None
+            continue
+        # Both "Price: int64, Statistics: ..." and "Price: int64 (...)"
+        # require a compatible type from the current inspection.
+        typed = (re.fullmatch(r"([^:]+?)\s*:\s*(?:dtype\s*[:=]\s*)?([a-z]\w*)\s*[,;]\s*(.+)", line, re.I)
+                 or re.fullmatch(r"(.+?)\s*:\s*(\w+)\s*\((.*)\)\.?", line))
+        if typed:
+            if not _type_matches(types.get(typed[1].casefold()), typed[2].casefold()):
+                # Never reattach a conflicting or unverified type to later statistics.
+                section = headers = group_heading = None
+                yield line
+                continue
+            line = f"{typed[1]}: {typed[3]}"
+        line = _normalize_fields(line, examples)
+        heading = line.rstrip(":").strip()
+        prefix, paren, details = line.partition("(")
+        if paren and prefix.strip().casefold() in columns and details.endswith(")"):
+            line = f"{prefix.strip()}: {details[:-1]}"
+        if groups and not any(_tokens(heading)) and group_request(heading):
+            group_heading = heading
+            section = headers = None
+            continue
+        if group_heading:
+            label, sep, value = line.partition(":")
+            if sep and _TOKEN.fullmatch(value.strip().removesuffix(".")):
+                yield f"{label} {group_heading} {value}"
+                continue
+            group_heading = None
+        if heading.casefold() in columns and not any(_tokens(heading)):
+            section = heading
+            headers = None
+            continue
+        if section and (_STAT.match(line) or re.match(r"[\d,]+\s+(unique|distinct)\b", line, re.I)):
+            line = f"{section}: {line}"
+        else:
+            section = None
         if "|" in line:
             cells = [c.strip() for c in line.strip("|").split("|")]
             if all(re.fullmatch(r":?-{2,}:?", c) for c in cells):
@@ -359,7 +555,7 @@ def _claim_lines(answer, evidence):
                 # Keep the row label AND the measure. A matching value in a
                 # different row or under another heading is not proof.
                 for label, value in zip(headers[1:], cells[1:]):
-                    yield f"{cells[0]} {label} {value}"
+                    yield from _range_claims(f"{cells[0]} {label} {value}")
                 continue
             key = cells[0].casefold()
             if (len(cells) > 1 and not any(_tokens(line))
@@ -373,15 +569,21 @@ def _claim_lines(answer, evidence):
             shared = None
             for clause in _SPLIT.split(sentence):
                 label, sep, body = clause.partition(":")
-                if sep and label.strip().casefold() in columns:
-                    shared = label
+                new_column = bool(sep) and label.strip().casefold() in columns
+                if new_column:
+                    shared = label.strip()
                     clause = body
-                elif shared and not re.match(
-                    r"^(?:min(?:imum)?|max(?:imum)?|mean|average|median|std|count)\b",
-                    clause.strip(), re.I
-                ):
-                    shared = None
-                yield f"{shared} {clause}" if shared else clause
+                # A nested Statistics: heading introduces fields of the same
+                # column. Unrecognized fields must still end the shared scope.
+                if shared:
+                    clause = re.sub(r"^\s*statistics\s*:\s*", "", clause, flags=re.I)
+                    if not new_column and not _STAT.match(clause.strip()):
+                        shared = None
+                if shared and _mentions(clause.casefold(), _plural(shared.casefold())):
+                    # "Product: 5 unique products" already names the scoped field.
+                    yield clause
+                else:
+                    yield from _range_claims(f"{shared} {clause.strip()}" if shared else clause)
 
 
 def _claims(answer, evidence):
@@ -399,22 +601,46 @@ def _claims(answer, evidence):
             yield token, " ".join(context.split()), len(tokens) > 1
 
 
-def validate_result(answer, evidence):
-    evidence = [
-        item for item in evidence
-        if isinstance(item, dict) and item.get("tool") and "data" in item
-        and item.get("status") not in ("error", "failed") and isinstance(item.get("args", {}), dict)
-        and not (isinstance(item["data"], dict) and (
-            "error" in item["data"] or item["data"].get("success") is False
-            or item["data"].get("status") in ("error", "failed")
-        ))
-    ]
+def _successful_items(items):
+    for item in items:
+        if (not isinstance(item, dict) or not item.get("tool") or _failed(item)
+                or "data" not in item or not isinstance(item.get("args", {}), dict)):
+            continue
+        data = item["data"]
+        if isinstance(data, (dict, list, str)):
+            data = _tool_payload(data, item["tool"])
+            if not data:
+                continue
+            item = {**item, "data": data}
+        yield item
+
+
+def group_request(question):
+    """A question can constrain abbreviated answers, never supply a value."""
+    match = re.search(
+        r"\b(total|sum|average|avg|mean|median|minimum|min|maximum|max|count|"
+        r"standard deviation|std|distinct count) (?:of )?([\w ]+?) by ([\w ]+)[.?!]*$",
+        question.strip().casefold()
+    )
+    if match:
+        label, measure, group = match.groups()
+        operation = next(key for key, pattern in _OPS.items() if re.fullmatch(pattern, label))
+        return operation, measure.strip(), group.strip()
+
+
+def validate_result(answer, evidence, *, question=""):
+    evidence = list(_successful_items(evidence))
+    requested = group_request(question)
     facts = [fact for item in evidence for fact in _facts(item)]
+    if requested:
+        facts = [f for f in facts if not f.group_column or
+                 (f.operation, f.column.casefold(), f.group_column.casefold()) == requested]
     matched, unmatched = [], []
     for token, context, ambiguous in _claims(answer, evidence):
-        candidates = [fact for fact in facts if _fits(context, fact)]
+        candidates = [fact for fact in facts if _fits(context, fact, requested)]
         # Resolve context before testing the number. Never cherry-pick a matching call.
-        identities = {(f.column, f.operation, f.group, f.unit, f.value) for f in candidates}
+        identities = {(f.column, f.operation, f.group_column, f.group, f.unit, f.value)
+                      for f in candidates}
         ok = (not ambiguous and len(identities) == 1
               and all(_matches(token, f, context) for f in candidates))
         value = _number(token["number"])

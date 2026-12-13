@@ -244,8 +244,8 @@ if page == "AI Workspace":
         </div>
     """)
 
-    left, center, right = st.columns([1, 6, 1])
-
+    with st.container(horizontal_alignment="center"):
+        center = st.container(width=850)
     with center:
 
         if has_dataset():

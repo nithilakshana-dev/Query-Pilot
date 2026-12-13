@@ -1,35 +1,97 @@
 """Session-local conversation and per-answer evidence for the AI Workspace."""
 
 import re
+from decimal import Decimal
 
 import streamlit as st
+from langchain_core import exceptions as errors
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.errors import GraphRecursionError
 
 from session_manager import clear_conversation
+from grounding import AnalysisError, grounded_answer, requested_bar
 from validator import extract_evidence, validate_result
 
 
+def failure_message(error):
+    """Map provider errors to safe guidance without exposing request details."""
+    if isinstance(error, AnalysisError):
+        return str(error)
+    if isinstance(error, (TimeoutError, errors.ModelTimeoutError)):
+        return "Gemini timed out. Retry with a shorter question."
+    if isinstance(error, (ConnectionError, errors.ModelConnectionError)):
+        return "Could not reach Gemini. Check the connection and retry."
+    if isinstance(error, errors.ModelRateLimitError):
+        return "Gemini rate limit reached. Wait before retrying or check the project quota."
+    if isinstance(error, errors.ModelNotFoundError):
+        return "The configured Gemini model is unavailable. Check model access and availability."
+    if isinstance(error, (errors.ModelAuthenticationError, errors.ModelPermissionDeniedError)) or (
+        isinstance(error, KeyError) and error.args == ("GOOGLE_API_KEY",)
+    ):
+        return "Gemini access failed. Check the configured credentials and project permissions."
+    if isinstance(error, errors.ContextOverflowError):
+        return "The conversation is too long. Start a new conversation and narrow the question."
+    if isinstance(error, (errors.ModelInvalidRequestError, errors.OutputParserException)):
+        return "Gemini could not process the request. Rephrase it using exact column names."
+    if isinstance(error, errors.ModelAPIError):
+        return "Gemini service error. Retry later or check service availability."
+    return "Analysis failed. Try a simpler question or check Gemini configuration."
+
+
+def _currency(text, question):
+    unsupported = False
+
+    def replace(match):
+        nonlocal unsupported
+        if match[0].casefold() in question.casefold():
+            return match[0]
+        unsupported = True
+        return ""
+
+    cleaned = re.sub(r"[$€£₹¥]|\b(?:USD|INR|EUR|GBP|JPY|dollars?|rupees?|euros?)\b",
+                     replace, text, flags=re.I)
+    return cleaned, unsupported
+
+
 def analyze(df, question, history):
+    if df is None or df.empty:
+        raise AnalysisError("Connect a dataset containing records before asking a question.")
+    if not question.strip():
+        raise AnalysisError("Enter a question about the active dataset.")
     # Delay provider initialization until the user submits a question.
     from agent import get_agent
 
     charts = []
     messages = [*history, HumanMessage(content=question)]
-    result = get_agent(df, charts).invoke(
+    bar = requested_bar(df, question)
+    result = get_agent(df, charts, bar_request=bar).invoke(
         {"messages": messages}, config={"recursion_limit": 20}
     )
-    conversation = result["messages"]
+    conversation = result.get("messages", [])
     # The graph returns the complete transcript. Never reuse old evidence.
     turn = conversation[len(messages):]
-    if not turn or not isinstance(turn[-1], AIMessage) or turn[-1].tool_calls:
-        raise ValueError("Incomplete agent response")
+    if not turn or not isinstance(turn[-1], AIMessage):
+        raise AnalysisError("No complete response arrived. Retry with a narrower question.")
+    if turn[-1].tool_calls or turn[-1].invalid_tool_calls:
+        raise AnalysisError("Gemini returned an incomplete tool call. Retry with exact column names.")
+
+    replacement = grounded_answer(df, question, history, turn, charts)
+    conversation = [*conversation[:len(messages)], *turn]
 
     evidence = extract_evidence(turn)
     successful = {item["tool_call_id"] for item in evidence}
     activity = []
+    details = []
     failed = False
     chart_calls = set()
+    for item in evidence:
+        data = item["data"]
+        fields = ("chart_type", "x", "y", "aggregation", "group_column", "value_column",
+                  "column", "operation", "result", "total_groups", "matched_rows", "unique_count")
+        values = [f"{key}={data[key]}" for key in fields
+                  if isinstance(data.get(key), (str, int, float, Decimal)) and data[key] != ""]
+        if values:
+            details.append(f"{item['tool']} · " + ", ".join(values))
     for message in turn:
         if isinstance(message, AIMessage):
             for call in message.tool_calls:
@@ -49,24 +111,32 @@ def analyze(df, question, history):
         item["tool_call_id"] for item in evidence
         if item["tool"] == "generate_chart" and item["data"].get("status") == "success"
     }
-    chart_error = chart_calls != chart_results or len(chart_results) != len(charts)
+    missing_bar = bar is not None and not any(fig.data[0].type == "bar" for fig in charts)
+    chart_error = chart_calls != chart_results or len(chart_results) != len(charts) or missing_bar
     if chart_error or (original and not answer and not charts):
         # A model can claim success even after a failed tool call.
         answer = "Some charts could not be generated. Check the chart type and column names."
         chart_error = True
-        if len(chart_results) != len(charts):
+        if len(chart_results) != len(charts) or missing_bar:
             charts = []
-    elif not answer and charts:
-        answer = "Explore the interactive charts below."
+    elif replacement:
+        answer = replacement
+    elif evidence and all(item["tool"] == "filter_data" and item["data"].get("matched_rows") == 0
+                          for item in evidence):
+        answer = "0 matched rows. Try a broader filter."
+    elif failed and not answer:
+        answer = "No result was returned. Check the requested columns and operation."
     elif not answer:
-        raise ValueError("Empty agent response")
+        raise AnalysisError("Gemini returned no text. Rephrase the question or start a new conversation.")
+    answer, currency_warning = _currency(answer, question)
     if answer != original:
         conversation = [*conversation[:-1], AIMessage(content=answer)]
 
     return conversation, {
         "role": "assistant", "content": answer, "activity": activity,
+        "details": details, "currency_warning": currency_warning,
         "charts": charts, "failed": failed or chart_error,
-        "validation": validate_result(answer, evidence),
+        "validation": validate_result(answer, evidence, question=question),
     }
 
 
@@ -84,8 +154,12 @@ def render_message(entry, index):
             with st.expander("Agent activity", expanded=entry["failed"]):
                 for event in entry["activity"]:
                     st.text(event)
+                for detail in entry.get("details", []):
+                    st.text(detail)
         if entry["failed"]:
-            st.warning("A tool failed. Check the activity log before relying on this answer.")
+            st.warning("A tool failed. Check the activity log, column names and requested operation.")
+        if entry.get("currency_warning"):
+            st.warning("Currency was not established. Values are shown in the dataset’s original units.")
         st.markdown(entry["content"])
         for number, figure in enumerate(entry["charts"]):
             st.caption(f"Interactive chart · {figure.layout.title.text or 'Dataset analysis'}")
@@ -124,7 +198,10 @@ def render_chat(df):
         "Ask QueryPilot about your dataset", key="workspace_question",
         disabled=df is None, submit_mode="disable",
     )
-    if df is None or not prompt or not prompt.strip():
+    if df is None or not prompt:
+        return
+    if not prompt.strip():
+        st.warning("Enter a question about the active dataset.")
         return
 
     question = prompt.strip()
@@ -139,11 +216,11 @@ def render_chat(df):
                     "role": "assistant",
                     "error": "Execution limit reached. Try a narrower question.",
                 }
-            except Exception:
+            except Exception as error:
                 # Provider exceptions may contain credentials or private dataset values.
                 response = {
                     "role": "assistant",
-                    "error": "Analysis failed. Check your Gemini configuration or try again later.",
+                    "error": failure_message(error),
                 }
             else:
                 state.agent_messages = conversation

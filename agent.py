@@ -26,8 +26,17 @@ Rules:
 8. Do not present truncated results as complete results.
 9. Explain limitations when a question cannot be answered.
 10. Keep responses concise, accurate and evidence-based.
+11. On every analytical follow-up, use prior messages to identify the subject,
+    then call tools again for current evidence. Never infer causality from totals.
+12. Use explicit column and operation labels for every value. For dataset
+    descriptions, report "Total rows", "Total columns", then one column per
+    line with labeled statistics. List examples separately from unique counts.
+    For a dataset overview use inspect_dataset, numerical_summary and unique_values
+    for the categorical counts you report. Report numbers without currency symbols
+    unless the user explicitly established a currency.
 
 Visualization rules:
+- Generate charts only when the user asks for a visualization.
 - Whenever the user requests a chart, graph, plot or
   visualization, you MUST call the generate_chart tool.
 - Never substitute ASCII charts for interactive charts.
@@ -42,12 +51,14 @@ Visualization rules:
 - Use box plots for spread and outliers.
 - Use analytical tools separately for numerical findings.
 - Never claim a chart was generated if the tool failed.
+- For totals by group, use group_and_compare with operation="sum" and
+  generate_chart with aggregation="sum". Never infer thresholds from axis ticks.
 """
 
 
-def get_agent(df, charts=None):
+def get_agent(df, charts=None, *, bar_request=None):
     return create_agent(
         model=get_llm(),
-        tools=create_dataset_tools(df, charts),
+        tools=create_dataset_tools(df, charts, bar_request=bar_request),
         system_prompt=SYSTEM_PROMPT
     )

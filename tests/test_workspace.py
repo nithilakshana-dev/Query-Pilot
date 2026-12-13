@@ -2,12 +2,14 @@
 from pathlib import Path
 
 import pytest
+from langchain_core import exceptions as errors
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.errors import GraphRecursionError
 from streamlit.testing.v1 import AppTest
 
 import agent
+from workspace import AnalysisError, analyze, failure_message
 
 
 class ScriptedModel(FakeMessagesListChatModel):
@@ -44,6 +46,69 @@ def ask(app, text):
 
 def call(name, identifier, **args):
     return {"name": name, "id": identifier, "args": args}
+
+
+def test_live_sales_questions_and_follow_up(model):
+    description = """**Dataset overview**
+- Total records: 10
+- Total features: 7
+
+**Product**
+- 5 unique products.
+
+**Category**
+- 2 unique categories.
+
+**Region**
+- 4 unique regions.
+
+**Quantity**
+- Average: 3.7
+- Range: 1 to 10
+
+**Price**
+- Average: 17,040
+- Range: 500 to 45,000
+
+**Revenue**
+- Average: 32,590
+- Range: 2,500 to 90,000"""
+    ranking = """1. Laptop: 225,000
+2. Monitor: 75,000
+3. Headphones: 10,000
+4. Keyboard: 8,400
+5. Mouse: 7,500"""
+    model.responses = [
+        AIMessage(content="", tool_calls=[
+            call("inspect_dataset", "dimensions"),
+            call("numerical_summary", "summary"),
+            *(call("unique_values", name, column=name)
+              for name in ("Product", "Category", "Region")),
+        ]),
+        AIMessage(content=description),
+        AIMessage(content="", tool_calls=[
+            call("group_and_compare", "group", group_column="Product",
+                 value_column="Revenue", operation="sum")
+        ]),
+        AIMessage(content=ranking),
+        AIMessage(content=ranking),
+    ]
+    app = loaded_app()
+    ask(app, "Describe my dataset and its important columns.")
+    report = app.session_state.chat_history[-1]["validation"]
+    assert report["status"] == "numeric_match" and report["evidence_count"] == 5
+    assert [str(v) for v in report["matched_numbers"]] == [
+        "10", "7", "5", "2", "4", "3.7", "1", "10", "17040", "500", "45000",
+        "32590", "2500", "90000",
+    ]
+    ask(app, "Compare total revenue by product.")
+    report = app.session_state.chat_history[-1]["validation"]
+    assert report["status"] == "numeric_match" and report["evidence_count"] == 1
+    assert report["matched_numbers"] == [225000, 75000, 10000, 8400, 7500]
+    assert not app.warning
+    ask(app, "Repeat the comparison")
+    assert app.session_state.chat_history[-1]["validation"]["status"] == "no_evidence"
+    assert "225000" in app.warning[-1].value
 
 
 @pytest.mark.parametrize("question,calls,answer,expected", [
@@ -200,3 +265,147 @@ def test_uploaded_csv_supplies_tool_evidence(model):
     ask(app, "Sum revenue")
     report = app.session_state.chat_history[-1]["validation"]
     assert report["matched_numbers"] == [42] and report["status"] == "numeric_match"
+
+
+@pytest.mark.parametrize("aggregation", [None, "mean", "sum"])
+def test_bar_matches_requested_totals_and_rejects_boundary(model, aggregation):
+    model.responses = [
+        AIMessage(content="", tool_calls=[
+            call("generate_chart", "chart", chart_type="bar", x="Product", y="Revenue",
+                 aggregation=aggregation, title="Unsupported USD cutoff")
+        ]),
+        AIMessage(content="Headphones are below $10,000. Laptop generated 90,000."),
+    ]
+    app = loaded_app()
+    ask(app, "Generate an interactive bar chart of total revenue by product.")
+    entry = app.session_state.chat_history[-1]
+    trace = entry["charts"][0].data[0]
+    assert len(trace.x) == 5
+    assert dict(zip(trace.x, trace.y)) == {
+        "Laptop": 225000, "Monitor": 75000, "Headphones": 10000, "Keyboard": 8400, "Mouse": 7500,
+    }
+    assert "below" not in entry["content"] and "Headphones sum Revenue: 10,000" in entry["content"]
+    assert entry["validation"]["status"] == "numeric_match"
+    assert any("aggregation=sum" in t.value for t in app.text)
+    assert "USD" not in str(entry["charts"][0].layout.title.text)
+    app.run()
+    assert len(app.get("plotly_chart")) == 1 and len(model.prompts) == 2
+
+
+@pytest.mark.parametrize("with_chart", [True, False])
+def test_fresh_follow_up_analysis(model, with_chart):
+    model.responses = [
+        AIMessage(content="", tool_calls=[call("inspect_dataset", "inspect")]),
+        AIMessage(content="10 rows and 7 columns"),
+        AIMessage(content="Mouse had the highest revenue."),
+        AIMessage(content="Demand caused the difference."),
+        *([AIMessage(content="", tool_calls=[
+            call("generate_chart", "extra", chart_type="bar", x="Product", y="Revenue",
+                 aggregation="sum")
+        ])] if with_chart else []),
+        AIMessage(content="Its share was 99%."),
+    ]
+    app = loaded_app()
+    for question in [
+        "Describe the dataset.",
+        "Which product generated the highest revenue?",
+        "Why did Laptop generate the highest revenue?",
+        "What is its contribution compared with other products?",
+    ]:
+        ask(app, question)
+        entry = app.session_state.chat_history[-1]
+        assert entry["validation"]["status"] == "numeric_match", entry
+        assert entry["validation"]["evidence_count"] > 0
+    history = app.session_state.chat_history
+    assert "Laptop sum Revenue: 225,000" in history[3]["content"]
+    assert "Laptop count Revenue: 3" in history[5]["content"]
+    assert "Laptop mean Revenue: 75,000" in history[5]["content"]
+    assert "Laptop Revenue share: 69.04%" in history[7]["content"]
+    assert len([m for m in model.prompts[-1] if isinstance(m, HumanMessage)]) == 4
+
+
+def test_currency_and_empty_results(model):
+    app = loaded_app()
+    model.responses = [
+        AIMessage(content="", tool_calls=[call("aggregate_data", "a", operation="sum", column="Revenue")]),
+        AIMessage(content="Total Revenue: $325,900"),
+        AIMessage(content="", tool_calls=[call("filter_data", "f", column="Price", operator=">", value="90000")]),
+        AIMessage(content="No matching records."),
+    ]
+    ask(app, "Sum revenue")
+    entry = app.session_state.chat_history[-1]
+    assert entry["currency_warning"] and "$" not in entry["content"]
+    assert entry["validation"]["status"] == "numeric_match"
+    ask(app, "Price over 90000")
+    assert any("matched_rows=0" in t.value for t in app.text)
+    assert "0 matched rows" in app.session_state.chat_history[-1]["content"]
+
+
+def test_boundary_follow_up_and_explicit_currency(model):
+    model.responses = [
+        AIMessage(content="", tool_calls=[
+            call("generate_chart", "bar", chart_type="bar", x="Product", y="Revenue")
+        ]),
+        AIMessage(content="Chart."),
+        AIMessage(content="Headphones is below 10,000."),
+        AIMessage(content="", tool_calls=[
+            call("aggregate_data", "sum", column="Revenue", operation="sum")
+        ]),
+        AIMessage(content="Total Revenue: $325,900"),
+    ]
+    app = loaded_app()
+    ask(app, "Generate an interactive bar chart of total revenue by product.")
+    ask(app, "Explain the 10,000 boundary")
+    entry = app.session_state.chat_history[-1]
+    assert "below" not in entry["content"] and "Headphones sum Revenue: 10,000" in entry["content"]
+    assert entry["validation"]["status"] == "numeric_match"
+    ask(app, "Show total revenue in $")
+    entry = app.session_state.chat_history[-1]
+    assert not entry["currency_warning"] and "$325,900" in entry["content"]
+
+
+def test_wrong_chart_values_fail_closed(model, monkeypatch):
+    import dataset_tools
+    from visualization import generate_chart
+
+    def changed_figure(*args):
+        fig = generate_chart(*args)
+        fig.data[0].y = list(reversed(fig.data[0].y))
+        return fig
+
+    monkeypatch.setattr(dataset_tools, "build_chart", changed_figure)
+    model.responses = [
+        AIMessage(content="", tool_calls=[
+            call("generate_chart", "bad", chart_type="bar", x="Product", y="Revenue")
+        ]),
+        AIMessage(content="Chart created."),
+    ]
+    app = loaded_app()
+    app.chat_input[0].set_value("Generate a bar chart of total revenue by product.").run()
+    assert "disagree" in app.error[0].value
+    assert not app.get("plotly_chart")
+
+
+@pytest.mark.parametrize("kind,expected", [
+    (errors.ModelRateLimitError, "quota"), (errors.ModelTimeoutError, "timed out"),
+    (errors.ModelAuthenticationError, "credentials"), (errors.ModelNotFoundError, "model"),
+    (errors.ModelAPIError, "service"), (errors.ModelConnectionError, "connection"),
+    (errors.OutputParserException, "process"),
+])
+def test_safe_provider_errors(kind, expected):
+    message = failure_message(kind("private credential"))
+    assert expected in message and "private" not in message
+
+
+def test_invalid_input_and_tool_call(model):
+    with pytest.raises(AnalysisError, match="Connect"):
+        analyze(None, "Hello", [])
+    app = loaded_app()
+    with pytest.raises(AnalysisError, match="Enter a question"):
+        analyze(app.session_state.df, "   ", [])
+    model.responses = [AIMessage(content="", invalid_tool_calls=[
+        {"name": "generate_chart", "args": "{", "id": "bad", "error": "private"}
+    ])]
+    app.chat_input[0].set_value("Plot price").run()
+    assert "incomplete tool call" in app.error[0].value
+    assert not app.session_state.agent_messages
