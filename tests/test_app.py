@@ -26,7 +26,8 @@ def test_initial_state(app):
     state = app.session_state
     assert state.df is state.dataset_id is state.dataset_name is None
     assert state.messages == [] and state.upload_version == 0
-    assert app.text_input[0].disabled
+    assert app.chat_input[0].disabled
+    assert state.chat_history == state.agent_messages == []
 
 
 def test_sample_and_navigation(app):

@@ -9,6 +9,8 @@ def initialize_session():
         "dataset_name": None,
         "dataset_id": None,
         "messages": [],
+        "chat_history": [],
+        "agent_messages": [],
         "dashboard_cache": {},
         "upload_version": 0
     }
@@ -25,10 +27,12 @@ def set_dataset(df, name, dataset_id):
     st.session_state.dataset_name = name
     st.session_state.dataset_id = dataset_id
 
-    # Reset previous analysis
-    st.session_state.messages = []
+    # Reset previous analysis and conversation
+    clear_conversation()
     st.session_state.dashboard_cache = {}
+
     for key in list(st.session_state):
+
         if key.startswith("dashboard_") and key != "dashboard_cache":
             del st.session_state[key]
 
@@ -39,6 +43,13 @@ def clear_dataset():
 
     # Reset the file uploader
     st.session_state.upload_version += 1
+
+
+def clear_conversation():
+
+    st.session_state.messages = []
+    st.session_state.chat_history = []
+    st.session_state.agent_messages = []
 
 
 def has_dataset():

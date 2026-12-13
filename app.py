@@ -1,4 +1,3 @@
-
 import streamlit as st
 import hashlib
 import io
@@ -8,6 +7,7 @@ from html import escape
 
 from dataset import CSVValidationError, load_dataset
 from dashboard import dataset_profile, render_explorer, render_health
+from workspace import render_chat
 
 from session_manager import (
     initialize_session,
@@ -290,24 +290,9 @@ if page == "AI Workspace":
             st.html('<div class="qp-spacer"></div>')
 
 
-        # QUESTION INPUT
+        render_chat(st.session_state.df)
 
-        st.text_input(
-            "Ask QueryPilot",
-            key="workspace_question",
-            placeholder="What would you like to discover?",
-            label_visibility="collapsed",
-            disabled=True
-        )
-
-        if has_dataset():
-
-            st.caption(
-                "Dataset connected. "
-                "AI analysis will be enabled next."
-            )
-
-        else:
+        if not has_dataset():
 
             st.caption(
                 "Connect a dataset to begin your analysis."
