@@ -1,5 +1,7 @@
 """Session-local conversation and per-answer evidence for the AI Workspace."""
 
+import re
+
 import streamlit as st
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.errors import GraphRecursionError
@@ -40,23 +42,26 @@ def analyze(df, question, history):
             label = "Completed" if ok else "Failed"
             activity.append(f"{label} · {message.name or 'tool'}")
 
-    answer = turn[-1].text.strip()
+    original = turn[-1].text.strip()
+    # Some model answers contain an empty Markdown diagram in place of a chart.
+    answer = re.sub(r"(?im)^[ \t]*(?:```svg\s*```|`?svg`?)[ \t]*$", "", original).strip()
     chart_results = {
         item["tool_call_id"] for item in evidence
         if item["tool"] == "generate_chart" and item["data"].get("status") == "success"
     }
     chart_error = chart_calls != chart_results or len(chart_results) != len(charts)
-    if chart_error:
+    if chart_error or (original and not answer and not charts):
         # A model can claim success even after a failed tool call.
         answer = "Some charts could not be generated. Check the chart type and column names."
-        conversation = [*conversation[:-1], AIMessage(content=answer)]
+        chart_error = True
         if len(chart_results) != len(charts):
             charts = []
     elif not answer and charts:
         answer = "Explore the interactive charts below."
-        conversation = [*conversation[:-1], AIMessage(content=answer)]
     elif not answer:
         raise ValueError("Empty agent response")
+    if answer != original:
+        conversation = [*conversation[:-1], AIMessage(content=answer)]
 
     return conversation, {
         "role": "assistant", "content": answer, "activity": activity,
@@ -83,8 +88,9 @@ def render_message(entry, index):
             st.warning("A tool failed. Check the activity log before relying on this answer.")
         st.markdown(entry["content"])
         for number, figure in enumerate(entry["charts"]):
+            st.caption(f"Interactive chart · {figure.layout.title.text or 'Dataset analysis'}")
             st.plotly_chart(
-                figure, key=f"answer_{index}_chart_{number}",
+                figure, key=f"answer_{index}_chart_{number}", width="stretch",
                 alt=figure.layout.title.text or "Chart for this question",
             )
 

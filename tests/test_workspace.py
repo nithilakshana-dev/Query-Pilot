@@ -46,6 +46,53 @@ def call(name, identifier, **args):
     return {"name": name, "id": identifier, "args": args}
 
 
+@pytest.mark.parametrize("question,calls,answer,expected", [
+    ("Describe my dataset and its important columns.",
+     [call("inspect_dataset", "dim"), call("numerical_summary", "stats")],
+     "The dataset contains **10 rows** and **7 columns** of data.\n"
+     "- **Price**: Minimum **500**, maximum **45,000**, mean **17,040**.\n"
+     "- **Revenue**: Mean **32,590**.",
+     [10, 7, 500, 45000, 17040, 32590]),
+    ("Compare total revenue by product.",
+     [call("group_and_compare", "products", group_column="Product",
+           value_column="Revenue", operation="sum")],
+     "| Product | Total Revenue |\n|---|---:|\n| Laptop | 225,000 |\n"
+     "| Monitor | 75,000 |\n| Headphones | 10,000 |\n"
+     "| Keyboard | 8,400 |\n| Mouse | 7,500 |",
+     [225000, 75000, 10000, 8400, 7500]),
+])
+def test_sales_answers(model, question, calls, answer, expected):
+    model.responses = [AIMessage(content="", tool_calls=calls), AIMessage(content=answer)]
+    app = loaded_app()
+    ask(app, question)
+    report = app.session_state.chat_history[-1]["validation"]
+    assert report["evidence_count"] == len(calls)
+    assert report["unmatched_numbers"] == []
+    assert report["matched_numbers"] == expected
+    assert report["status"] == "numeric_match"
+
+
+def test_chart_placeholder(model):
+    from plotly.graph_objects import Figure
+
+    model.responses = [
+        AIMessage(content="", tool_calls=[
+            call("generate_chart", "products", chart_type="bar", x="Product",
+                 y="Revenue", aggregation="sum")
+        ]),
+        AIMessage(content="svg"),
+    ]
+    app = loaded_app()
+    ask(app, "Chart revenue by product")
+    entry = app.session_state.chat_history[-1]
+    assert isinstance(entry["charts"][0], Figure)
+    assert list(entry["charts"][0].data[0].y) == [225000, 75000, 10000, 8400, 7500]
+    assert len(app.get("plotly_chart")) == 1
+    assert entry["content"] != "svg"
+    app.run()
+    assert len(app.get("plotly_chart")) == 1 and len(model.prompts) == 2
+
+
 def test_follow_up_and_turn_local_validation(model):
     model.responses = [
         AIMessage(content="", tool_calls=[

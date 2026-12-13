@@ -208,3 +208,57 @@ def test_existing_report_keys(revenue):
     assert report["evidence_count"] == 1
     assert report["matched_numbers"] == [325900]
     assert report["unmatched_numbers"] == [15]
+
+
+@pytest.mark.parametrize("kind", ["text", "json", "string"])
+def test_nested_summary_blocks_and_precision(tools, kind):
+    data = tools["numerical_summary"].invoke({})
+    block = {"type": "text", "text": json.dumps(data)}
+    if kind == "json":
+        block = {"type": "json", "json": data}
+    elif kind == "string":
+        block = json.dumps(data)
+    msg = ToolMessage(name="numerical_summary", content=[block], tool_call_id="summary")
+    evidence = extract_evidence([msg])
+    assert status("Price: min 500.00, max 45,000, mean 17,040.0 and median 8,500",
+                  *evidence) == "numeric_match"
+    assert status("Price: median 17,040", *evidence) == "needs_review"
+    assert status("Price: mean 17,040.001", *evidence) == "needs_review"
+    assert status("Price: mean 17,040%", *evidence) == "needs_review"
+    assert status("Price: minimum 45,000", *evidence) == "needs_review"
+    assert status("Price: mean 17,040") == "no_evidence"
+
+
+def test_structured_failure_is_not_evidence():
+    for result, state in [({"rows": 10}, "error"), ({"rows": 10, "error": "bad"}, "success"),
+                          ({"success": False, "rows": 10}, "success")]:
+        msg = ToolMessage(name="inspect_dataset", tool_call_id="bad", status=state,
+                          content=[{"type": "json", "json": result}])
+        assert status("10 rows", *extract_evidence([msg])) == "no_evidence"
+
+
+def test_markdown_preserves_column_and_group_identity(tools):
+    args = dict(group_column="Product", value_column="Revenue", operation="sum")
+    data = tools["group_and_compare"].invoke(args)
+    item = {"tool": "group_and_compare", "data": data}
+    table = "| Product | Total revenue |\n|---|---|\n| Laptop | 225,000.00 |"
+    assert status(table, item) == "numeric_match"
+    for old, new in [("Laptop", "Monitor"), ("Product", "Region"),
+                     ("revenue", "price"), ("Total", "Average"), ("225,000", "75,000")]:
+        assert status(table.replace(old, new), item) == "needs_review"
+    assert status(table, dict(item, args={"operation": "mean"})) == "needs_review"
+    assert status(table, dict(item, data=dict(data, returned_groups=2))) == "needs_review"
+
+
+def test_summary_table_and_dimensions(tools):
+    summary = {"tool": "numerical_summary", "data": tools["numerical_summary"].invoke({})}
+    table = "| Column | Minimum | Maximum | Mean | Median |\n|---|---|---|---|---|\n" \
+            "| Price | 500 | 45,000 | 17,040 | 8,500 |"
+    assert status(table, summary) == "numeric_match"
+    assert status(table.replace("Price", "Revenue"), summary) == "needs_review"
+    assert status("Price: mean 17,040 and Revenue: mean 32,590", summary) == "numeric_match"
+    assert status("Price: minimum 500. Maximum 45,000", summary) == "needs_review"
+    info = {"tool": "inspect_dataset", "data": tools["inspect_dataset"].invoke({})}
+    assert status("This dataset has 10 rows and 7 columns.", info) == "numeric_match"
+    assert status("The dataset has 7 rows and 10 columns.", info) == "needs_review"
+    assert status("The dataset does not have 10 rows.", info) == "needs_review"

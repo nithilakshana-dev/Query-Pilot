@@ -67,6 +67,27 @@ def collect_numbers(data):
     return []
 
 
+def _tool_payload(content):
+    """Decode a single result, never mine numbers from prose or mixed blocks."""
+    if isinstance(content, list):
+        if len(content) != 1:
+            return None
+        content = content[0]
+        if isinstance(content, dict):
+            if content.get("type") == "text":
+                content = content.get("text")
+            elif content.get("type") == "json":
+                content = content.get("json")
+            else:
+                return None
+    if isinstance(content, str):
+        try:
+            content = json.loads(content, parse_float=Decimal)
+        except (ValueError, InvalidOperation):
+            return None
+    return content if isinstance(content, dict) else None
+
+
 def extract_evidence(messages):
     """Retain successful JSON payloads and link calls to their original arguments."""
     calls = {}
@@ -76,21 +97,21 @@ def extract_evidence(messages):
             for call in message.tool_calls:
                 if call.get("id"):
                     calls[call["id"]] = call
-        if not isinstance(message, ToolMessage) or message.status == "error":
+        if not isinstance(message, ToolMessage) or message.status != "success":
             continue
-        try:
-            data = json.loads(message.content, parse_float=Decimal)
-        except (ValueError, TypeError, InvalidOperation):
-            continue
-        if not isinstance(data, dict) or not data or "error" in data:
+        data = _tool_payload(message.content)
+        if not data or "error" in data:
             continue
         if data.get("status") in ("error", "failed") or data.get("success") is False:
             continue
         call = calls.get(message.tool_call_id, {})
         if message.name and call and message.name != call["name"]:
             continue
+        name = message.name or call.get("name")
+        if not name:
+            continue
         evidence.append({
-            "tool": message.name or call.get("name"),
+            "tool": name,
             "tool_call_id": message.tool_call_id,
             "args": call.get("args", {}),
             "data": data,
@@ -186,6 +207,8 @@ def _facts(item):
             if isinstance(stats, dict):
                 for key in stats.keys() & _OPS.keys():
                     yield from fact(key, stats[key], column, key)
+                if tool == "numerical_summary" and "50%" in stats:
+                    yield from fact("50%", stats["50%"], column, "median")
     elif tool == "unique_values":
         yield from fact("unique_count", data.get("unique_count"), col, "nunique")
         values = data.get("values")
@@ -196,8 +219,12 @@ def _facts(item):
         rows = data.get("records")
         if not isinstance(rows, list):
             return
-        if tool == "group_and_compare" and data.get("total_groups", len(rows)) != len(rows):
-            return
+        if tool == "group_and_compare":
+            if any(data.get(k, len(rows)) != len(rows) for k in ("total_groups", "returned_groups")):
+                return
+            if any(args[k] != data[k] for k in ("group_column", "value_column", "operation")
+                   if k in args and k in data):
+                return
         group = data.get("group_column", args.get("group_column"))
         measure = data.get("value_column", args.get("value_column"))
         for index, row in enumerate(rows, 1):
@@ -224,6 +251,10 @@ def _fits(context, fact):
     """Accept a small vocabulary of explicit claims. Unknown qualifiers need review."""
     if fact.metadata:
         label = _META[fact.field]
+        if fact.field in ("rows", "columns", "total_rows", "total_columns"):
+            context = re.sub(r"^(?:this |your )?(?:dataset|data set|file) "
+                             r"(?:contains|has|consists of|includes|comprises|with) ", "", context)
+            context = context.removesuffix(" of data")
         return bool(re.fullmatch(rf"(?:total )?(?:{label})", context))
     if not context:
         return fact.field == "result" and not fact.group
@@ -301,9 +332,61 @@ def _matches(token, fact, context):
 _SPLIT = re.compile(r"(?:[,;]\s+|[;\n]|(?<!\d),|\.\s+|\b(?:and|across|while|but)\b)", re.I)
 
 
-def _claims(answer):
+def _claim_lines(answer, evidence):
+    """Restore labels shared by Markdown cells and by statistics in one list."""
+    groups = set()
+    columns = set()
+    for item in evidence:
+        data = item["data"]
+        if not isinstance(data, dict):
+            continue
+        if item["tool"] == "group_and_compare":
+            group = data.get("group_column", item.get("args", {}).get("group_column"))
+            if isinstance(group, str):
+                groups.add(group.casefold())
+        elif item["tool"] == "numerical_summary":
+            columns.update(k.casefold() for k in data if isinstance(k, str))
+
+    headers = None
+    for line in answer.splitlines():
+        line = re.sub(r"^\s*[-*•+]\s+(?=[^\d\s])", "", line).strip()
+        line = line.replace("**", "").replace("`", "")
+        if "|" in line:
+            cells = [c.strip() for c in line.strip("|").split("|")]
+            if all(re.fullmatch(r":?-{2,}:?", c) for c in cells):
+                continue
+            if headers and len(cells) == len(headers):
+                # Keep the row label AND the measure. A matching value in a
+                # different row or under another heading is not proof.
+                for label, value in zip(headers[1:], cells[1:]):
+                    yield f"{cells[0]} {label} {value}"
+                continue
+            key = cells[0].casefold()
+            if (len(cells) > 1 and not any(_tokens(line))
+                    and (groups == {key} or (columns and key in ("column", "statistic", "metric")))):
+                headers = cells
+                continue
+        headers = None
+        # A label only scopes a list of statistics, never an unrelated
+        # measurement or the next sentence.
+        for sentence in re.split(r"\.\s+", line):
+            shared = None
+            for clause in _SPLIT.split(sentence):
+                label, sep, body = clause.partition(":")
+                if sep and label.strip().casefold() in columns:
+                    shared = label
+                    clause = body
+                elif shared and not re.match(
+                    r"^(?:min(?:imum)?|max(?:imum)?|mean|average|median|std|count)\b",
+                    clause.strip(), re.I
+                ):
+                    shared = None
+                yield f"{shared} {clause}" if shared else clause
+
+
+def _claims(answer, evidence):
     # Percentile labels are selectors. They cannot prove a numerical measurement.
-    text = _LABEL.sub(r"q\1", answer)
+    text = _LABEL.sub(r"q\1", "\n".join(_claim_lines(answer, evidence)))
     text = re.sub(r"\b(25|50|75)th percentile\b", r"q\1", text, flags=re.I)
     text = re.sub(r"\b(?:returned )?row (\d+)\b", r"row_\1", text, flags=re.I)
     for clause in _SPLIT.split(text):
@@ -328,7 +411,7 @@ def validate_result(answer, evidence):
     ]
     facts = [fact for item in evidence for fact in _facts(item)]
     matched, unmatched = [], []
-    for token, context, ambiguous in _claims(answer):
+    for token, context, ambiguous in _claims(answer, evidence):
         candidates = [fact for fact in facts if _fits(context, fact)]
         # Resolve context before testing the number. Never cherry-pick a matching call.
         identities = {(f.column, f.operation, f.group, f.unit, f.value) for f in candidates}
